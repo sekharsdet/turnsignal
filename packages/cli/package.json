@@ -19,7 +19,7 @@
     "dist"
   ],
   "dependencies": {
-    "@babel/parser": "^7.29.9",
+    "@babel/parser": "^8.0.7",
     "@reportee/playwright": "0.1.0",
     "@reportee/shared": "0.1.0"
   }

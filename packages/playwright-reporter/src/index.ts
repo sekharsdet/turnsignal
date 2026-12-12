@@ -27,7 +27,7 @@ import { Spool } from './spool.js';
 import { Sender } from './sender.js';
 import { ArtifactUploader, PENDING_SUFFIX, classifyAttachment, type ArtifactJob, type ArtifactKind } from './artifacts.js';
 import { appendFileSync, existsSync, renameSync } from 'node:fs';
-import { detectCi, detectGit, gitTopLevel, selectionArgs, setting, apiUrlFor } from './env.js';
+import { detectCi, detectGit, gitTopLevel, selectionArgs, setting, shardWarning, apiUrlFor } from './env.js';
 
 export interface ReporteeOptions {
   /** Defaults to env TURNSIGNAL_API_URL, else https://app.turnsignal.ai when a token is set. */
@@ -135,6 +135,8 @@ export default class ReporteeReporter implements Reporter {
     this.safe('onBegin', () => {
       const ci = detectCi();
       this.runKey = ci.runKey;
+      const warn = shardWarning(ci);
+      if (warn) this.log(warn);
       this.shardIndex = config.shard?.current ?? 1;
       this.shardTotal = config.shard?.total ?? 1;
 

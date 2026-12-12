@@ -29,6 +29,11 @@ Commands:
                                         and posts it as a sticky PR comment + job summary. Uses git on the CI
                                         machine; needs no token; nothing is uploaded. Exit 0 unless --strict
                                         and a change needs review.
+  verify [--config file] [--faults api-error,api-empty] [--json] [--strict] [--verbose] [-- <playwright args>]
+                                        Does each test fail when the feature is broken? Runs your suite
+                                        normally, then with the app's API calls failing or returning no data
+                                        (local proxy, http:// targets, Chromium), and lists tests that stayed
+                                        green. Runs locally; nothing is uploaded. Exit 0 unless --strict.
   mcp                                   MCP server (stdio) for coding agents: recent runs, a run's failures
                                         with errors and evidence, test history, flaky tests. Read-only.
 
@@ -102,6 +107,32 @@ async function main(): Promise<number> {
       }
       // Always the test command's own exit code: TurnSignal never changes whether CI passes.
       return code;
+    }
+    case 'verify': {
+      // Loaded on demand: only this command needs the proxy and the run orchestration.
+      const { runVerify, renderVerifyText, FAULTS } = await import('./verify.js');
+      const sep = args.indexOf('--');
+      const own = sep >= 0 ? args.slice(0, sep) : args;
+      const faults = (flag(own, '--faults') ?? '').split(',').map((f) => f.trim()).filter(Boolean);
+      const unknown = faults.find((f) => !(f in FAULTS));
+      if (unknown) {
+        console.error(`[turnsignal] unknown fault "${unknown}" (use: ${Object.keys(FAULTS).join(', ')})`);
+        return 2;
+      }
+      const out = await runVerify({
+        cwd: process.cwd(),
+        config: flag(own, '--config'),
+        faults: faults as (keyof typeof FAULTS)[],
+        args: sep >= 0 ? args.slice(sep + 1) : [],
+        verbose: own.includes('--verbose'),
+        log: (m) => console.error(`[turnsignal] ${m}`),
+      });
+      if (!out.ok) {
+        console.error(`[turnsignal] verify skipped: ${out.reason}.`);
+        return 0;
+      }
+      console.log(own.includes('--json') ? JSON.stringify({ version: 0, ...out.result }, null, 2) : renderVerifyText(out.result));
+      return strict && out.result.findings.length > 0 ? 1 : 0;
     }
     case 'analyze': {
       // Loaded on demand: the parser is large and other commands don't need it.

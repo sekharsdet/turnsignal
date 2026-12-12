@@ -15,6 +15,17 @@ describe('redactSecrets (ADR-022)', () => {
     ['key AKIAIOSFODNN7EXAMPLE used', `key ${REDACTED} used`],
     [`jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U`, `jwt ${REDACTED}`],
     ['-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----', REDACTED],
+    // 2026-10-25 audit gaps
+    ['-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF\n-----END PGP PRIVATE KEY BLOCK-----', REDACTED],
+    ['key: -----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAA', `key: ${REDACTED}`],
+    [`llm ${'sk-proj-' + 'Ab1'.repeat(10)} quota`, `llm ${REDACTED} quota`],
+    [`claude ${'sk-ant-api03-' + 'x9Y'.repeat(12)}`, `claude ${REDACTED}`],
+    [`gitlab ${'glpat-' + 'Zz9'.repeat(8)} denied`, `gitlab ${REDACTED} denied`],
+    ['Cookie: theme=dark; sid=abc123XYZ; csrftoken=qwe', `Cookie: ${REDACTED}`],
+    ['POST https://hooks.slack.com/services/T0000/B0000/XXXXXXXXXXXXXXXX failed', `POST https://hooks.slack.com/services/${REDACTED} failed`],
+    ['https://discord.com/api/webhooks/123456/AbC-dEf_123', `https://discord.com/api/webhooks/123456/${REDACTED}`],
+    ['DefaultEndpointsProtocol=https;AccountName=acme;AccountKey=abc+def/ghi==;EndpointSuffix=core.windows.net', `DefaultEndpointsProtocol=https;AccountName=acme;AccountKey=${REDACTED};EndpointSuffix=core.windows.net`],
+    ['GET https://acme.blob.core.windows.net/c/f.png?sv=2024&sig=AbCd%2BEf%3D&se=2026', `GET https://acme.blob.core.windows.net/c/f.png?sv=2024&sig=${REDACTED}&se=2026`],
   ];
   for (const [input, expected] of cases) {
     it(`masks: ${input.slice(0, 40)}`, () => expect(redactSecrets(input)).toBe(expected));
@@ -28,6 +39,9 @@ describe('redactSecrets (ADR-022)', () => {
       "Locator: getByRole('button', { name: 'Place order' })",
       'at tests/checkout.spec.ts:11:65',
       'Timeout 5000ms exceeded while waiting for token field to be visible',
+      "await page.getByRole('link', { name: 'Ask a question' }).click();",
+      'Error: page.goto: net::ERR_NAME_NOT_RESOLVED at https://task-manager.example.com/',
+      'Expected substring: "Your cookie preferences are saved"',
     ].join('\n');
     expect(redactSecrets(text)).toBe(text);
   });

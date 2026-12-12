@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { selectionArgs, detectCi, setting, apiUrlFor, DEFAULT_API_URL } from '../src/env.js';
+import { selectionArgs, detectCi, setting, shardWarning, apiUrlFor, DEFAULT_API_URL } from '../src/env.js';
 
 describe('settings', () => {
   it('prefers TURNSIGNAL_* and falls back to the pre-release REPORTEE_* names', () => {
@@ -46,6 +46,34 @@ describe('job selection from the Playwright CLI (ADR-018)', () => {
     expect(s1.runKey).toBe(s0.runKey);
     // Before this, Bitbucket was "unknown-ci" with a random run key per step: one pipeline, many runs.
     expect(detectCi({ CI: 'true' }).provider).toBe('unknown-ci');
+  });
+
+  it('Argo Workflows: all pods of one workflow share a run (ARGO_WORKFLOW_NAME is set in every container)', () => {
+    const shard1 = detectCi({ KUBERNETES_SERVICE_HOST: '10.0.0.1', ARGO_WORKFLOW_NAME: 'e2e-nightly-1731800000' });
+    const shard2 = detectCi({ KUBERNETES_SERVICE_HOST: '10.0.0.1', ARGO_WORKFLOW_NAME: 'e2e-nightly-1731800000' });
+    expect(shard1).toMatchObject({ provider: 'argo-workflows', runKey: 'argo:e2e-nightly-1731800000' });
+    expect(shard2.runKey).toBe(shard1.runKey);
+    expect(detectCi({ ARGO_WORKFLOW_NAME: 'w', TURNSIGNAL_RUN_KEY: 'mine' }).runKey).toBe('mine');
+    expect(shardWarning(shard1, { ARGO_WORKFLOW_NAME: 'w', JOB_COMPLETION_INDEX: '0' })).toBeUndefined();
+  });
+
+  it('Kubernetes: an Indexed Job without TURNSIGNAL_RUN_KEY gets a warning (each pod would be its own run)', () => {
+    const env = { KUBERNETES_SERVICE_HOST: '10.0.0.1', JOB_COMPLETION_INDEX: '2' };
+    const ci = detectCi(env);
+    expect(ci.provider).toBe('kubernetes');
+    expect(shardWarning(ci, env)).toMatch(/batch\.kubernetes\.io\/controller-uid/);
+    const keyed = { ...env, TURNSIGNAL_RUN_KEY: '6f1c-uid' };
+    expect(detectCi(keyed).runKey).toBe('6f1c-uid');
+    expect(shardWarning(detectCi(keyed), keyed)).toBeUndefined();
+    // A plain pod (not an Indexed Job) and ordinary CI get no warning.
+    expect(shardWarning(detectCi({ KUBERNETES_SERVICE_HOST: '10.0.0.1' }), { KUBERNETES_SERVICE_HOST: '10.0.0.1' })).toBeUndefined();
+    expect(shardWarning(detectCi({ GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '1', JOB_COMPLETION_INDEX: '0' }), { JOB_COMPLETION_INDEX: '0' })).toBeUndefined();
+  });
+
+  it('TURNSIGNAL_BRANCH and TURNSIGNAL_COMMIT win over detection (images without .git)', () => {
+    expect(detectCi({ KUBERNETES_SERVICE_HOST: 'x', TURNSIGNAL_BRANCH: 'main', TURNSIGNAL_COMMIT: 'abc1234' })).toMatchObject({ branch: 'main', commit: 'abc1234' });
+    expect(detectCi({ GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '1', GITHUB_REF_NAME: 'feature', TURNSIGNAL_BRANCH: 'main' }).branch).toBe('main');
+    expect(detectCi({ GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '1', GITHUB_REF_NAME: 'feature' }).branch).toBe('feature');
   });
 });
 

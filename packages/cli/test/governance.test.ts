@@ -136,6 +136,84 @@ describe('governance: what kind of change is it (spec 07, ADR-039)', () => {
   });
 });
 
+describe('governance: precision changes from the 2026-10-24 study (ADR-039 amendment)', () => {
+  const policy = (after: string) => compareFile('tests/checkout.spec.ts', base, after).map((c) => c.policy ?? 'class');
+
+  it('a changed expected value in a test that gained assertions is shown, not flagged for review', () => {
+    const grew = spec(`    await page.goto('/cart');
+    await page.getByText('Apply').click();
+    await expect(page.getByTestId('total')).toHaveText('$99.00');
+    await expect(page.getByTestId('discount')).toHaveText('-$10.00');`);
+    const [c] = compareFile('tests/checkout.spec.ts', base, grew);
+    expect(c!.classes).toEqual(['EXPECTATION_CHANGED']);
+    expect(c!.policy).toBe('info');
+    // Same change without a new assertion: still a human review.
+    expect(policy(spec(`    await page.goto('/cart');
+    await page.getByText('Apply').click();
+    await expect(page.getByTestId('total')).toHaveText('$99.00');`))).toEqual(['class']);
+    // A weakened assertion elsewhere in the test keeps it at review.
+    const mixed = spec(`    await page.goto('/cart');
+    await page.getByText('Apply').click();
+    await expect(page.getByTestId('total')).toHaveText('$99.00');
+    await expect.soft(page.getByTestId('a')).toBeVisible();
+    await expect(page.getByTestId('b')).toBeVisible();`);
+    expect(compareFile('tests/checkout.spec.ts', spec(`    await page.goto('/cart');
+    await page.getByText('Apply').click();
+    await expect(page.getByTestId('total')).toHaveText('$89.00');
+    await expect(page.getByTestId('a')).toBeVisible();`), mixed)[0]!.policy).toBeUndefined();
+  });
+
+  it('.not.toX(a) → .toY(b) is a replaced check, not a negation; a plain flip is still called negated', () => {
+    const before = spec(`    await page.goto('/cart');
+    await expect(page.getByTestId('error')).not.toBeVisible();`);
+    const replaced = compareFile('tests/checkout.spec.ts', before, spec(`    await page.goto('/cart');
+    await expect(page.getByTestId('error')).toHaveText('Coupon expired');`))[0]!;
+    expect(replaced.details.join(' ')).toContain('replaced with a different check');
+    expect(replaced.details.join(' ')).not.toContain('negated');
+    const flipped = compareFile('tests/checkout.spec.ts', before, spec(`    await page.goto('/cart');
+    await expect(page.getByTestId('error')).toBeVisible();`))[0]!;
+    expect(flipped.details.join(' ')).toContain('no longer negated');
+  });
+
+  it('a deleted test whose code under test is also deleted is worth a look, not a required review', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ts-gov-del-'));
+    try {
+      git(dir, 'init', '-q', '-b', 'main');
+      git(dir, 'config', 'user.email', 'dev@example.com');
+      git(dir, 'config', 'user.name', 'Dev');
+      git(dir, 'config', 'commit.gpgsign', 'false');
+      mkdirSync(path.join(dir, 'tests'));
+      mkdirSync(path.join(dir, 'src'));
+      writeFileSync(path.join(dir, 'tests/checkout.spec.ts'), base);
+      writeFileSync(path.join(dir, 'tests/coupon.spec.ts'), spec(`    await expect(page.getByTestId('coupon')).toBeVisible();`, 'shows coupon'));
+      writeFileSync(path.join(dir, 'src/coupon.ts'), 'export const coupon = true;\n');
+      git(dir, 'add', '.');
+      git(dir, 'commit', '-q', '-m', 'base');
+      git(dir, 'checkout', '-q', '-b', 'remove-coupons');
+      git(dir, 'rm', '-q', 'tests/coupon.spec.ts', 'src/coupon.ts');
+      git(dir, 'commit', '-q', '-m', 'remove the coupon feature');
+      const out = runGovernance({ cwd: dir, base: 'main' });
+      expect(out.ok).toBe(true);
+      const r = (out as { result: GovernanceResult }).result;
+      expect(r.tests).toHaveLength(1);
+      expect(r.tests[0]).toMatchObject({ classes: ['TEST_DISABLED'], deleted: true, policy: 'warn' });
+      expect(r.tests[0]!.details.join(' ')).toContain('This PR also deletes an application file (e.g. src/coupon.ts)');
+      expect(counts(r)).toMatchObject({ review: 0, warn: 1 });
+      expect(renderMarkdown(r)).toContain('**Worth a look (1)**');
+
+      // Deleting a test while its code stays: still a required review.
+      git(dir, 'checkout', '-q', 'main');
+      git(dir, 'checkout', '-q', '-b', 'drop-test');
+      git(dir, 'rm', '-q', 'tests/coupon.spec.ts');
+      git(dir, 'commit', '-q', '-m', 'drop flaky test');
+      const kept = runGovernance({ cwd: dir, base: 'main' }) as { result: GovernanceResult };
+      expect(counts(kept.result)).toMatchObject({ review: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('governance: provenance (who or what changed the test)', () => {
   it('bots, agents and AI co-author trailers', () => {
     expect(provenanceOf([{ author: 'Alice', email: 'alice@example.com', message: 'fix test' }])).toEqual({ kind: 'human', names: [] });
@@ -178,6 +256,17 @@ describe('governance: PR comment', () => {
     expect(body).toContain('<details><summary>Safe: locators and renames only (1)</summary>');
     expect(body).toContain('Nothing was uploaded.');
     expect(counts(r)).toEqual({ review: 1, warn: 1, info: 0, ok: 1 });
+  });
+
+  it('keeps the code spans in "Why it matters" as code instead of escaping their backticks', () => {
+    const before = spec(`    await page.getByRole('button').click();
+    await expect(page.getByRole('alert')).toHaveText('Expired');`);
+    const after = spec(`    await page.getByRole('button').click({ force: true });
+    await page.waitForTimeout(5000);
+    await expect(page.getByRole('alert')).toHaveText('Expired');`);
+    const body = renderMarkdown(result({ tests: compareFile('tests/checkout.spec.ts', before, after) }));
+    expect(body).toContain('Why it matters: Sleeps, longer timeouts and `force: true` often hide');
+    expect(body).not.toContain('\\`force: true\\`');
   });
 
   it('adds the attribution line only when asked (hosted), with the token hint when there is no token', () => {

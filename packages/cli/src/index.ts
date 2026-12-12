@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { SpoolLine, parseRedactPatterns, secretEnvValues, type ReporterEvent } from '@reportee/shared';
 import { ArtifactUploader, PENDING_SUFFIX, readPendingJobs } from '@reportee/playwright/artifacts';
 import { postBatch, proxyFor } from '@reportee/playwright/sender';
+import { detectCi, detectGit, shardWarning } from '@reportee/playwright/env';
 
 export { publishComment, renderComment, upsertPrComment, type CommentReport } from './comment.js';
 
@@ -181,6 +182,25 @@ export async function doctor(opts: { dir: string; apiUrl?: string; token?: strin
   const checks: DoctorCheck[] = [];
   const nodeMajor = Number(process.versions.node.split('.')[0]);
   checks.push({ name: 'Node.js >= 18', ok: nodeMajor >= 18, detail: process.versions.node });
+  // Which run this machine's results join, and whether it can be compared with the default branch.
+  const ci = detectCi();
+  const git = detectGit(process.cwd(), ci);
+  const local = ci.provider === 'local';
+  const shards = shardWarning(ci);
+  checks.push({
+    name: 'CI and run',
+    ok: !shards,
+    detail: shards ?? `${ci.provider}; run key ${local && !process.env.TURNSIGNAL_RUN_KEY ? '(new for every run)' : ci.runKey}`,
+  });
+  checks.push({
+    name: 'Branch and commit',
+    ok: local || Boolean(git.branch),
+    detail: git.branch
+      ? `${git.branch}${git.commit ? ` @ ${git.commit.slice(0, 7)}` : ''}`
+      : local
+        ? 'unknown here (no git checkout); in CI set TURNSIGNAL_BRANCH if the checkout has no .git folder'
+        : 'unknown: runs are not compared with your default branch. Set TURNSIGNAL_BRANCH (and TURNSIGNAL_COMMIT), or keep the .git folder in the image',
+  });
   checks.push({
     name: 'API URL',
     ok: Boolean(opts.apiUrl),
@@ -209,11 +229,17 @@ export async function doctor(opts: { dir: string; apiUrl?: string; token?: strin
       const res = await fetch(`${opts.apiUrl.replace(/\/$/, '')}/healthz`, { signal: AbortSignal.timeout(5000) });
       checks.push({ name: 'API reachable', ok: res.ok, detail: `HTTP ${res.status}` });
     } catch (err) {
-      const proxy = process.env.HTTPS_PROXY || process.env.https_proxy;
+      // Only the proxy's host: its URL may carry a user name and password.
+      let proxyHost: string | undefined;
+      try {
+        proxyHost = proxyFor(new URL(opts.apiUrl))?.host;
+      } catch {
+        proxyHost = undefined;
+      }
       checks.push({
         name: 'API reachable',
         ok: false,
-        detail: `${err instanceof Error ? err.message : String(err)}${proxy ? ` (proxy: ${proxy})` : ''}`,
+        detail: `${err instanceof Error ? err.message : String(err)}${proxyHost ? ` (proxy: ${proxyHost})` : ''}`,
       });
     }
   }

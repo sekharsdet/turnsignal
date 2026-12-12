@@ -8,7 +8,8 @@ export const REDACTED = '[REDACTED]';
 
 /** Well-known credential formats (value is replaced entirely). */
 const TOKEN_PATTERNS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  // PEM and PGP private keys; a key cut off before its END line is redacted to the end of the text.
+  /-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY[A-Z ]*-----|$)/g,
   /\bgh[pousr]_[A-Za-z0-9]{30,}\b/g, // GitHub tokens
   /\bgithub_pat_[A-Za-z0-9_]{40,}\b/g,
   /\bnpm_[A-Za-z0-9]{30,}\b/g,
@@ -18,6 +19,8 @@ const TOKEN_PATTERNS: RegExp[] = [
   /\bAIza[0-9A-Za-z_-]{35}\b/g, // Google API key
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // JWT
   /\b(?:rpt|tsk)_[A-Za-z0-9_-]{20,}\b/g, // our own project tokens
+  /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/g, // OpenAI and Anthropic API keys
+  /\bgl(?:pat|dt|rt|ptt|cbt|oas)-[A-Za-z0-9_-]{20,}/g, // GitLab tokens
 ];
 
 /** Patterns that keep a readable prefix and redact only the secret part (group 2). */
@@ -25,6 +28,14 @@ const CONTEXT_PATTERNS: RegExp[] = [
   // Authorization: Bearer xxx / Basic xxx / Token xxx (headers, curl output, logs)
   /(\b(?:authorization|proxy-authorization)\b["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest)?\s*)([^\s"',;]+)/gi,
   /(\b(?:bearer|basic)\s+)([A-Za-z0-9._~+/=-]{8,})/gi,
+  // A whole Cookie / Set-Cookie header value (every cookie in it, not only the first)
+  /(\b(?:set-)?cookie\b["']?\s*:\s*["']?)([^\r\n"']+)/gi,
+  // Webhook URLs whose path is the secret (Slack, Discord)
+  /(\bhooks\.slack\.com\/(?:services|workflows|triggers)\/)([A-Za-z0-9/_-]+)/gi,
+  /(\bdiscord(?:app)?\.com\/api\/webhooks\/\d+\/)([A-Za-z0-9_-]+)/gi,
+  // Azure storage connection strings and SAS signatures
+  /(\b(?:AccountKey|SharedAccessKey|SharedAccessSignature)=)([^;\s"'&]+)/gi,
+  /([?&]sig=)([^&\s"']+)/gi,
   // Credentials embedded in URLs: scheme://user:password@host
   /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)([^\s/@]+)(?=@)/gi,
   // key=value, key: value and "key": "value" for secret-looking keys

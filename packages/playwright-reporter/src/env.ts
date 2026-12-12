@@ -36,8 +36,14 @@ export interface CiInfo {
 
 export function detectCi(env: Env = process.env): CiInfo {
   const explicit = setting('RUN_KEY', env);
+  // TURNSIGNAL_BRANCH / TURNSIGNAL_COMMIT win over detection: containers built without the .git
+  // folder (Kubernetes, Argo) otherwise have no branch, so their runs are never compared with main.
+  const branch = setting('BRANCH', env);
+  const commit = setting('COMMIT', env);
   const pick = (info: Omit<CiInfo, 'runKey'> & { runKey?: string }): CiInfo => ({
     ...info,
+    ...(branch ? { branch } : {}),
+    ...(commit ? { commit } : {}),
     runKey: explicit ?? info.runKey ?? `local:${os.hostname()}:${randomUUID()}`,
   });
 
@@ -118,7 +124,22 @@ export function detectCi(env: Env = process.env): CiInfo {
       commit: env.BITBUCKET_COMMIT,
     });
   }
+  // Argo Workflows sets ARGO_WORKFLOW_NAME in every container of a workflow's pods (controller
+  // workflowpod.go); all shards of one workflow share it, and each CronWorkflow run gets a new name.
+  if (env.ARGO_WORKFLOW_NAME) {
+    return pick({ provider: 'argo-workflows', runKey: `argo:${env.ARGO_WORKFLOW_NAME}`, buildId: env.ARGO_WORKFLOW_NAME });
+  }
+  if (env.KUBERNETES_SERVICE_HOST) return pick({ provider: 'kubernetes' });
   return pick({ provider: env.CI ? 'unknown-ci' : 'local' });
+}
+
+/**
+ * A warning when shards in several pods would each become their own run: an Indexed Kubernetes Job
+ * (JOB_COMPLETION_INDEX is set in its pods) with no TURNSIGNAL_RUN_KEY and no detected CI.
+ */
+export function shardWarning(ci: CiInfo, env: Env = process.env): string | undefined {
+  if (setting('RUN_KEY', env) || ci.provider !== 'kubernetes' || env.JOB_COMPLETION_INDEX === undefined) return undefined;
+  return "this pod is part of an Indexed Kubernetes Job, but TURNSIGNAL_RUN_KEY isn't set, so each pod is recorded as its own run. Set it from the pod label batch.kubernetes.io/controller-uid (see https://turnsignal.ai/docs#containers).";
 }
 
 function git(args: string[], cwd: string): string | undefined {

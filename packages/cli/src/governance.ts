@@ -239,6 +239,13 @@ export interface TestChange {
   /** Static checks on new tests (analyze rules; errors and warnings only). */
   findings?: { rule: string; line: number; message: string }[];
   renamedFrom?: string;
+  /**
+   * Lower than the class's own policy when context makes the change likely intended (precision
+   * study 2026-10-24, ADR-039 amendment): never raised above it.
+   */
+  policy?: Policy;
+  /** The test was deleted (not skipped): with its code under test also removed it is worth a look only. */
+  deleted?: boolean;
 }
 
 const sig = (a: Assertion) => `${a.soft ? 'soft:' : ''}${a.not ? 'not.' : ''}${a.matcher}(${a.expected})|${a.subject}`;
@@ -261,7 +268,7 @@ function minus<T>(a: T[], b: T[], key: (x: T) => string): T[] {
 export function compareTests(
   before: { fp: Fingerprint; modifier?: string },
   after: { fp: Fingerprint; modifier?: string },
-): { classes: ChangeClass[]; details: string[] } {
+): { classes: ChangeClass[]; details: string[]; policy?: Policy } {
   const classes = new Set<ChangeClass>();
   const details: string[] = [];
   const o = before.fp;
@@ -294,9 +301,13 @@ export function compareTests(
     } else if (sb !== undefined && sa !== undefined && sa < sb) {
       classes.add('ASSERTION_WEAKENED');
       details.push(`${change}: \`${a.matcher}\` checks less than \`${b.matcher}\`.`);
-    } else if (b.not !== a.not) {
+    } else if (b.not !== a.not && b.matcher === a.matcher && b.expected === a.expected) {
       classes.add('EXPECTATION_CHANGED');
-      details.push(`${change}: the assertion is now negated.`);
+      details.push(`${change}: the assertion is ${a.not ? 'now negated' : 'no longer negated'}.`);
+    } else if (b.not !== a.not) {
+      // `.not.toX(a)` → `.toY(b)`: a different check replaced the old one; it isn't a plain negation.
+      classes.add('EXPECTATION_CHANGED');
+      details.push(`${change}: replaced with a different check.`);
     } else if (b.matcher !== a.matcher || b.expected !== a.expected) {
       classes.add('EXPECTATION_CHANGED');
       details.push(`${change}: different expected result.`);
@@ -343,7 +354,12 @@ export function compareTests(
     if (!classes.size) classes.add('LOCATOR_ONLY');
   }
   if (!classes.size && added.length > removed.length) classes.add('STEPS_CHANGED');
-  return { classes: ORDER.filter((c) => classes.has(c)), details };
+  const ordered = ORDER.filter((c) => classes.has(c));
+  // An expected value changed while the test gained assertions (and nothing was weakened or
+  // disabled): usually the test follows an intended behavior change. Shown, not flagged for review.
+  const grew = added.length > removed.length;
+  const policy = ordered[0] === 'EXPECTATION_CHANGED' && grew && !classes.has('ASSERTION_WEAKENED') && !classes.has('TEST_DISABLED') ? ('info' as const) : undefined;
+  return { classes: ordered, details, ...(policy ? { policy } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -385,8 +401,8 @@ export function compareFile(file: string, before: string | null, after: string |
   for (const t of now) {
     const prev = oldBy.get(t.key);
     if (!prev) continue;
-    const { classes, details } = compareTests({ fp: prev.fp, modifier: prev.modifier }, { fp: t.fp, modifier: t.modifier });
-    if (classes.length) changes.push({ file, line: t.line, title: t.title, classes, details });
+    const { classes, details, policy } = compareTests({ fp: prev.fp, modifier: prev.modifier }, { fp: t.fp, modifier: t.modifier });
+    if (classes.length) changes.push({ file, line: t.line, title: t.title, classes, details, ...(policy ? { policy } : {}) });
   }
 
   const gone = old.filter((t) => !newBy.has(t.key));
@@ -404,6 +420,7 @@ export function compareFile(file: string, before: string | null, after: string |
       line: g.line,
       title: g.title,
       classes: ['TEST_DISABLED'],
+      deleted: true,
       details: [after == null ? 'The test file was deleted.' : `The test was deleted${g.fp.assertions.length ? ` (it had ${g.fp.assertions.length} assertion${g.fp.assertions.length === 1 ? '' : 's'})` : ''}.`],
     });
   }
@@ -595,6 +612,16 @@ export function runGovernance(opts: { base?: string; cwd?: string; env?: Record<
     else if (!NOT_APP.test(f.path)) appFiles.push(f.path);
   }
 
+  // A deleted test whose code under test was removed in the same PR is usually cleanup, not a test
+  // switched off to get green: worth a look, not a required review (precision study, ADR-039).
+  const appDeleted = files.filter((f) => f.status === 'D' && appFiles.includes(f.path));
+  if (appDeleted.length) {
+    for (const t of tests) {
+      if (!t.deleted || t.classes.length !== 1) continue;
+      t.policy = 'warn';
+      t.details.push(`This PR also deletes ${appDeleted.length === 1 ? 'an application file' : `${appDeleted.length} application files`} (e.g. ${appDeleted.slice(0, 2).map((f) => f.path).join(', ')}): the code it tested may be gone too.`);
+    }
+  }
   if (appFiles.length) {
     const note = `This PR also changes ${appFiles.length} application file${appFiles.length === 1 ? '' : 's'} (e.g. ${appFiles.slice(0, 2).join(', ')}): check that the new expected value is the intended behavior and not the bug the change introduced.`;
     for (const t of tests) if (t.classes.includes('EXPECTATION_CHANGED')) t.details.push(note);
@@ -606,7 +633,7 @@ export function runGovernance(opts: { base?: string; cwd?: string; env?: Record<
 // Output
 
 export const GOV_MARKER = '<!-- turnsignal-governance -->';
-const policyOf = (t: TestChange): Policy => CLASSES[t.classes[0]!].policy;
+const policyOf = (t: TestChange): Policy => t.policy ?? CLASSES[t.classes[0]!].policy;
 
 export function counts(r: GovernanceResult): { review: number; warn: number; info: number; ok: number } {
   const c = { review: 0, warn: 0, info: 0, ok: 0 };
@@ -663,7 +690,7 @@ export function renderMarkdown(r: GovernanceResult, opts: RenderOptions = {}): s
       ...c.details.map((d) => `  - ${mdDetail(d)}`),
       ...(c.findings ?? []).map((f) => `  - Static check \`${f.rule}\` (line ${f.line}): ${md(f.message)}`),
     ];
-    if (policyOf(c) === 'review' || policyOf(c) === 'warn') body.push(`  - Why it matters: ${md(CLASSES[c.classes[0]!].why)}`);
+    if (policyOf(c) === 'review' || policyOf(c) === 'warn') body.push(`  - Why it matters: ${mdDetail(CLASSES[c.classes[0]!].why)}`);
     return body.join('\n');
   };
   const group = (title: string, items: TestChange[], fold = false) => {
@@ -676,9 +703,9 @@ export function renderMarkdown(r: GovernanceResult, opts: RenderOptions = {}): s
   group('Needs a human review', r.tests.filter((c) => policyOf(c) === 'review'));
   group('Worth a look', r.tests.filter((c) => policyOf(c) === 'warn'));
   const snaps = r.snapshots.filter((s) => s.status !== 'added');
-  if (snaps.length) lines.push('', `**Snapshots updated (${snaps.length})**`, ...snaps.slice(0, 25).map((s) => `- \`${s.file.replace(/`/g, '')}\` (${s.status})`), `  - Why it matters: ${md(CLASSES.SNAPSHOT_UPDATED.why)}`);
+  if (snaps.length) lines.push('', `**Snapshots updated (${snaps.length})**`, ...snaps.slice(0, 25).map((s) => `- \`${s.file.replace(/`/g, '')}\` (${s.status})`), `  - Why it matters: ${mdDetail(CLASSES.SNAPSHOT_UPDATED.why)}`);
   group('New tests', r.tests.filter((c) => c.classes[0] === 'NEW_TEST'));
-  group('Other changes', r.tests.filter((c) => c.classes[0] === 'STEPS_CHANGED'), true);
+  group('Other changes', r.tests.filter((c) => policyOf(c) === 'info' && c.classes[0] !== 'NEW_TEST'), true);
   group('Safe: locators and renames only', r.tests.filter((c) => policyOf(c) === 'ok'), true);
   if (r.helpers.length) lines.push('', `Also changed, not classified yet: ${plural(r.helpers.length, 'test helper')} (${r.helpers.slice(0, 3).map((f) => `\`${f.replace(/`/g, '')}\``).join(', ')}${r.helpers.length > 3 ? ', …' : ''}).`);
   lines.push('', `<sub>turnsignal governance v0: test code compared with \`${md(r.base)}\` (merge base ${r.mergeBase.slice(0, 7)}) on the CI machine. Nothing was uploaded.</sub>`);
@@ -696,7 +723,7 @@ export function renderText(r: GovernanceResult): string {
   if (t) out.push(t);
   for (const c of [...r.tests].sort((a, b) => ORDER.indexOf(a.classes[0]!) - ORDER.indexOf(b.classes[0]!))) {
     const who = provenanceLabel(r.provenance[c.file]);
-    out.push('', `[${CLASSES[c.classes[0]!].policy}] ${c.title.join(' › ')}  ${c.file}:${c.line}`, `  ${c.classes.map((k) => CLASSES[k].label).join(', ')}${who ? ` · ${who}` : ''}`);
+    out.push('', `[${policyOf(c)}] ${c.title.join(' › ')}  ${c.file}:${c.line}`, `  ${c.classes.map((k) => CLASSES[k].label).join(', ')}${who ? ` · ${who}` : ''}`);
     for (const d of c.details) out.push(`  - ${d.replace(/`/g, '')}`);
     for (const f of c.findings ?? []) out.push(`  - static check ${f.rule} (line ${f.line}): ${f.message}`);
   }

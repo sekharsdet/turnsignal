@@ -4,12 +4,12 @@
   "title": "TurnSignal for Playwright",
   "description": "Read-only Playwright CI results for agents: new vs known failures, flaky tests, test history.",
   "websiteUrl": "https://turnsignal.ai",
-  "version": "0.6.5",
+  "version": "0.6.10",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "turnsignal",
-      "version": "0.6.5",
+      "version": "0.6.10",
       "transport": { "type": "stdio" },
       "packageArguments": [{ "type": "positional", "value": "mcp" }],
       "environmentVariables": [
