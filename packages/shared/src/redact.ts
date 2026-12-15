@@ -5,6 +5,8 @@
  */
 
 export const REDACTED = '[REDACTED]';
+/** Rule name for a secret recognised in one place and found again in another. */
+export const KNOWN_RULE = 'copy of a secret';
 
 /** Well-known credential formats (value is replaced entirely). */
 const TOKEN_PATTERNS: RegExp[] = [
@@ -37,16 +39,24 @@ const CONTEXT_PATTERNS: RegExp[] = [
   /(\b(?:AccountKey|SharedAccessKey|SharedAccessSignature)=)([^;\s"'&]+)/gi,
   /([?&]sig=)([^&\s"']+)/gi,
   // Credentials embedded in URLs: scheme://user:password@host
-  /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)([^\s/@]+)(?=@)/gi,
+  /(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]+:)([^\s/@]+)(?=@)/gi,
   // key=value, key: value and "key": "value" for secret-looking keys
-  /(\b[\w-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|session[_-]?id|cookie)[\w-]*["']?\s*[:=]\s*["']?)([^\s"'&,;}]{4,})/gi,
+  // (bounded: an open-ended prefix takes minutes on megabytes of base64url text)
+  /(\b[\w-]{0,64}(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|session[_-]?id|cookie)[\w-]{0,64}["']?\s*[:=]\s*["']?)([^\s"'&,;}]{4,})/gi,
 ];
+
+/** Source code that reads a secret from the environment doesn't contain the secret. */
+const ENV_REFERENCE = /^(?:\$\{)?process\.env\b[\w.]*[!)}\]`]*$/;
 
 export interface RedactOptions {
   /** Exact strings to mask (e.g. values of secret-looking environment variables). */
   values?: readonly string[];
   /** Extra patterns; the whole match is masked. */
   patterns?: readonly RegExp[];
+  /** One prebuilt global pattern of secrets found elsewhere in the same files (ADR-057). */
+  known?: RegExp;
+  /** Called with the rule's name for every value masked; never with the value. */
+  onHit?: (rule: string) => void;
 }
 
 function escapeRegExp(s: string): string {
@@ -56,12 +66,23 @@ function escapeRegExp(s: string): string {
 export function redactSecrets(text: string, opts: RedactOptions = {}): string {
   if (!text) return text;
   let out = text;
+  const masked = (rule: string) => () => {
+    opts.onHit?.(rule);
+    return REDACTED;
+  };
+  if (opts.known) out = out.replace(opts.known, masked(KNOWN_RULE));
   for (const v of opts.values ?? []) {
-    if (v.length >= 8) out = out.replace(new RegExp(escapeRegExp(v), 'g'), REDACTED);
+    if (v.length >= 8) out = out.replace(new RegExp(escapeRegExp(v), 'g'), masked('environment secret'));
   }
-  for (const p of opts.patterns ?? []) out = out.replace(new RegExp(p.source, p.flags.includes('g') ? p.flags : `${p.flags}g`), REDACTED);
-  for (const p of TOKEN_PATTERNS) out = out.replace(p, REDACTED);
-  for (const p of CONTEXT_PATTERNS) out = out.replace(p, (_m, prefix: string) => `${prefix}${REDACTED}`);
+  for (const p of opts.patterns ?? []) out = out.replace(new RegExp(p.source, p.flags.includes('g') ? p.flags : `${p.flags}g`), masked('your pattern'));
+  for (const p of TOKEN_PATTERNS) out = out.replace(p, masked('token or key format'));
+  for (const p of CONTEXT_PATTERNS) {
+    out = out.replace(p, (m: string, prefix: string, secret: string) => {
+      if (ENV_REFERENCE.test(secret)) return m;
+      if (secret !== REDACTED) opts.onHit?.('labelled secret');
+      return `${prefix}${REDACTED}`;
+    });
+  }
   return out;
 }
 

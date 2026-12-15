@@ -1,6 +1,6 @@
 {
   "name": "turnsignal",
-  "version": "0.6.10",
+  "version": "0.6.11",
   "mcpName": "ai.turnsignal/turnsignal",
   "description": "Crash-proof Playwright reporter and CLI: know if your change broke the tests, which tests are flaky, and which never reported.",
   "license": "MIT",

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { apiUrlFor, detectCi, setting } from '@reportee/playwright/env';
+import { parseRedactPatterns, secretEnvValues } from '@reportee/shared';
 import { uploadSpool, doctor } from './index.js';
 import { isHostedUrl, publishComment, publishMarkdown } from './comment.js';
 import { createApi, serveMcp } from './mcp.js';
@@ -34,6 +35,11 @@ Commands:
                                         normally, then with the app's API calls failing or returning no data
                                         (local proxy, http:// targets, Chromium), and lists tests that stayed
                                         green. Runs locally; nothing is uploaded. Exit 0 unless --strict.
+  scrub [paths] [--check] [--out dir]   Removes passwords, tokens and cookies from Playwright traces and
+                                        reports before you upload them (default: test-results,
+                                        playwright-report, blob-report). Runs locally; needs no token.
+                                        Exit 1 if a file can't be cleaned, or if --check finds a secret.
+                                        Text in screenshots and videos is not checked.
   mcp                                   MCP server (stdio) for coding agents: recent runs, a run's failures
                                         with errors and evidence, test history, flaky tests. Read-only.
 
@@ -161,6 +167,30 @@ async function main(): Promise<number> {
         if (pub.posted === 'skipped' && process.env.GITHUB_ACTIONS) console.error(`[turnsignal] PR comment skipped: ${pub.reason}.`);
       }
       return strict && counts(r).review > 0 ? 1 : 0;
+    }
+    case 'scrub': {
+      // Fails closed, unlike the other commands: the next CI step usually uploads these files, and
+      // main()'s catch would turn an error into exit 0.
+      try {
+        const { scrub, renderScrub, scrubExitCode } = await import('./scrub.js');
+        const opts: { check: boolean; out?: string } = { check: false };
+        const paths: string[] = [];
+        for (let i = 0; i < args.length; i++) {
+          const a = args[i]!;
+          if (a === '--check') opts.check = true;
+          else if (a === '--out' && args[i + 1] && !args[i + 1]!.startsWith('--')) opts.out = args[++i];
+          else if (a.startsWith('-')) {
+            console.error(a === '--out' ? '[turnsignal] --out needs a folder.' : `[turnsignal] unknown option "${a}" (use: --check, --out <dir>)`);
+            return 2;
+          } else paths.push(a);
+        }
+        const result = scrub({ cwd: process.cwd(), paths, ...opts, values: secretEnvValues(process.env), patterns: parseRedactPatterns(setting('REDACT')) });
+        console.log(renderScrub(result, opts));
+        return scrubExitCode(result, opts);
+      } catch (err) {
+        console.error(`[turnsignal] scrub failed, don't upload these files: ${err instanceof Error ? err.message : String(err)}`);
+        return 1;
+      }
     }
     case 'mcp': {
       // stdout is the protocol channel: nothing else may be printed there.

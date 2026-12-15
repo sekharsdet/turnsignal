@@ -85,7 +85,7 @@ use: {
 ```
 
 - Uploads run in the background during the run; at the end TurnSignal waits at most 30 s (`TURNSIGNAL_ARTIFACTS_TIMEOUT_MS`). Anything left is sent by `turnsignal upload`.
-- **Traces are redacted in your CI before upload** (authorization headers, cookies, secrets) and ship without your test source (`TURNSIGNAL_TRACE_SOURCE=1` to include it). Screenshots and videos can't be redacted: choose what to send with `TURNSIGNAL_ARTIFACTS=trace,screenshot` (or `none`).
+- **Traces are redacted in your CI before upload** (authorization headers, cookies, text typed into password fields, secrets) and ship without your test source (`TURNSIGNAL_TRACE_SOURCE=1` to include it). Screenshots and videos can't be redacted: choose what to send with `TURNSIGNAL_ARTIFACTS=trace,screenshot` (or `none`).
 - In containers or Kubernetes pods, wrap the command so uploads finish before the pod stops: `npx turnsignal run -- npx playwright test` (exit code is the test command's).
 
 ## Kubernetes jobs, Argo and other schedulers
@@ -118,6 +118,18 @@ spec:
 
 Test titles and file paths, outcomes and durations, error messages, stacks and failing code lines (after redaction), branch, commit id and subject are always sent: the verdict is built from them, and `TURNSIGNAL_ARTIFACTS=none` doesn't stop them. Redaction is built for credentials; it can't reliably find names or other personal data. TurnSignal is a hosted service with **no BAA or HIPAA terms and no self-hosted version**, so use it only with tests that run on synthetic data, not on screens that show real patients', members' or card data. `turnsignal governance` and `turnsignal analyze` upload nothing.
 
+
+## Clean secrets from reports (`turnsignal scrub`)
+
+Removes typed passwords, tokens and cookies from Playwright traces, HTML reports and blob reports before CI publishes them. No token needed; nothing is uploaded.
+
+```bash
+npx turnsignal scrub --check       # only report; exit 1 if a secret is found
+npx turnsignal scrub               # clean test-results, playwright-report, blob-report in place
+npx turnsignal scrub --out clean   # leave the originals, write clean copies
+```
+
+Unlike the other commands it **exits 1 when a file can't be read or cleaned**, so upload the report only if this step succeeded ([GitHub Actions example](https://turnsignal.ai/blog/playwright-trace-secrets#scrub)). Text in screenshots and videos is not checked, a typed secret under 6 characters can remain in the test source, and an unusual secret can be missed: add a pattern with `TURNSIGNAL_REDACT`.
 
 ## Find weak tests (`turnsignal analyze`, v0)
 
@@ -205,6 +217,7 @@ turnsignal comment [--wait 60]
 turnsignal doctor
 turnsignal mcp                             # MCP server for coding agents (stdio)
 turnsignal analyze [paths] [--json|--strict]  # static checks for weak tests (local)
+turnsignal scrub [paths] [--check] [--out dir]  # remove secrets from traces and reports (local)
 turnsignal governance [--base origin/main] [--json] [--strict] [--no-comment]  # classify test changes in a PR
 ```
 
